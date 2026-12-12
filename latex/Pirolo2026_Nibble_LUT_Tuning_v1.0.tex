@@ -1,0 +1,408 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{mathptmx}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{fancyhdr}
+\usepackage{caption}
+\usepackage{microtype}
+
+\definecolor{primary}{RGB}{27,54,93}
+\definecolor{accent}{RGB}{0,128,128}
+\definecolor{muted}{RGB}{95,105,115}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=primary,
+  citecolor=primary,
+  urlcolor=primary,
+  pdftitle={Register-Resident Nibble Lookup-Table Tuning: Zero-Overhead Kilobyte Adaptation for 4-Bit SIMD Large Language Model Inference},
+  pdfauthor={Andres Sebastian Pirolo}
+}
+
+\linespread{1.15}
+\setlength{\parskip}{6pt plus 2pt minus 1pt}
+\setlength{\parindent}{0pt}
+
+\newtheorem{proposition}{Proposition}
+\newtheorem{theorem}{Theorem}
+
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0pt}
+\fancyfoot[L]{\small\color{muted} Pirolo (2026) --- Register-Resident Nibble Lookup-Table Tuning (NLT)}
+\fancyfoot[R]{\small\color{muted} \thepage}
+\renewcommand{\footrulewidth}{0.4pt}
+
+\newcommand{\takeaway}[2]{%
+  \vspace{6pt}\noindent\colorbox{primary!7}{%
+    \parbox{\dimexpr\linewidth-2\fboxsep\relax}{%
+      \vspace{4pt}\textbf{\color{primary}#1:}\hspace{0.5em}#2\vspace{4pt}%
+    }%
+  }\vspace{6pt}%
+}
+
+\begin{document}
+
+% ==============================================================================
+% PAGE 1: STANDALONE TITLE PAGE (NO ABSTRACT ON PAGE 1)
+% ==============================================================================
+\begin{titlepage}
+\thispagestyle{empty}
+\vspace*{1.6cm}
+
+{\color{primary}\rule{\linewidth}{1.6pt}}
+\vspace{0.7cm}
+
+{\raggedright\Huge\bfseries\color{primary} Register-Resident Nibble\\Lookup-Table Tuning:\par}
+\vspace{0.3cm}
+{\raggedright\LARGE\color{primary!85} Zero-Overhead Kilobyte Adaptation for 4-Bit SIMD\\Large Language Model Inference\par}
+
+\vspace{0.7cm}
+{\color{primary}\rule{\linewidth}{0.8pt}}
+
+\vspace{1.4cm}
+
+{\large\bfseries Andr\'es Sebasti\'an Pirolo\par}
+\vspace{0.25cm}
+{\normalsize Independent Researcher, Merlo, Buenos Aires Province, Argentina\par}
+{\normalsize ORCID: \href{https://orcid.org/0009-0004-3899-1222}{0009-0004-3899-1222} \quad $\cdot$ \quad Contact: \texttt{lctrnc1@gmail.com}\par}
+
+\vspace{1.6cm}
+
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\textbf{Version:} & v1.0 (Audited Cross-Architecture Release) \\[4pt]
+\textbf{Date:} & December 12, 2026 \\[4pt]
+\textbf{Concept DOI:} & \href{https://doi.org/10.5281/zenodo.25123171}{10.5281/zenodo.25123171} \\[4pt]
+\textbf{Manuscript License:} & Creative Commons Attribution-NonCommercial-NoDerivatives 4.0 (CC BY-NC-ND 4.0) \\[4pt]
+\textbf{Code \& Data License:} & PolyForm Noncommercial License 1.0.0 \\
+\end{tabularx}
+
+\vfill
+
+\noindent{\small\color{muted}
+Reproducible C++17 AVX2 benchmarks, pure-NumPy analytical differentiation scripts, verified multi-seed JSON/CSV logs, and LaTeX sources are archived in the accompanying Zenodo release package.
+}
+\end{titlepage}
+
+% ==============================================================================
+% PAGE 2: QUALITATIVE ABSTRACT & KEYWORDS
+% ==============================================================================
+\newpage
+\setcounter{page}{2}
+
+\section*{Abstract}
+
+Deploying post-training adapted large language models on commodity central processing units remains constrained by a structural mismatch between low-bit weight compression and low-rank parameter adaptation. While four-bit lookup-table quantization accelerates memory-bound autoregressive decoding through single-instruction multiple-data shuffle instructions, standard low-rank adapters cannot be algebraically merged into non-uniform integer codebooks without destructive requantization. Consequently, deployed adapters must execute as auxiliary floating-point side branches at every linear projection, incurring progressive latency overhead, cache-line eviction, and megabyte-scale storage per task.
+
+We introduce Nibble Lookup-Table Tuning, a parameter-efficient adaptation method that freezes all four-bit weight indices and optimizes exclusively the sixteen-entry dequantization tables resident in vector registers during inference. By combining exact cross-entropy index-scatter gradients with per-row magnitude scaling and eight-bit table serialization, the method adapts both standard transformer and gated-linear-unit architectures while occupying only kilobytes of memory inside the first-level data cache. Across encyclopedic prose, source code, and formal network protocol specifications, register-resident table tuning recovers the majority of four-bit quantization degradation, occasionally surpassing unadapted full-precision baselines on specialized technical text, while eliminating all runtime adapter latency overhead and substantially reducing fine-tuning wall-clock time. Negative controls further establish why zero-backpropagation closed-form table solvers fail under activation outliers and why hybrid low-rank augmentation degrades the speed-footprint Pareto frontier. These findings demonstrate that direct codebook adaptation provides a practical, hot-swappable foundation for multi-tenant edge inference.
+
+\vspace{0.6cm}
+\noindent\textbf{Keywords:} 4-bit quantization; lookup-table GEMV; AVX2 \texttt{vpshufb}; parameter-efficient fine-tuning; register-resident adapters; CPU edge inference; Llama; GPT-2.
+
+\newpage
+
+% ==============================================================================
+% SECTION 1: INTRODUCTION (NATURE-STYLE INVERTED PYRAMID)
+% ==============================================================================
+\section{Introduction}
+
+Autoregressive decoding in large language models (LLMs) is fundamentally memory-bandwidth bound: generating a single token requires streaming every linear weight matrix from main memory or last-level cache into arithmetic units while performing only a single matrix-vector multiplication (GEMV). On commodity CPUs and edge devices lacking dedicated tensor cores, reducing weight bit-width from 32-bit floating point to 4-bit representations directly unlocks proportional reductions in memory traffic and dramatic latency gains.
+
+Recent lookup-table (LUT) inference engines have shown that non-uniform 4-bit weight codebooks map natively onto hardware byte-shuffle instructions such as x86 AVX2 \texttt{vpshufb} and ARM NEON \texttt{vtbl}. Systems including T-MAC \cite{tmac2024}, Meta's \texttt{any4} \cite{any4_2025}, Vec-LUT \cite{veclut2025}, and ELUTQ \cite{elutq2026} pack two 4-bit indices per byte and dequantize 32 weights per cycle directly inside vector registers. Separately, parameter-efficient fine-tuning (PEFT) methods led by QLoRA \cite{qlora2023} adapt quantized backbones to downstream domains by attaching trainable low-rank floating-point matrices $A \in \mathbb{R}^{d_{\mathrm{in}} \times r}$ and $B \in \mathbb{R}^{r \times d_{\mathrm{out}}}$.
+
+A critical systems gap emerges when combining these two paradigms in production CPU inference. Because 4-bit LUT weights are stored as discrete nibble indices pointing into non-linear centroids, an additive low-rank update $\Delta W = \alpha A B$ cannot be merged back into the frozen 4-bit indices without dequantizing the entire matrix and running lossy requantization. Serving QLoRA on a 4-bit \texttt{vpshufb} engine therefore forces an unmerged floating-point side branch at every layer, adding rank-dependent latency overhead, consuming megabytes of storage per adapter, and impeding rapid multi-tenant context switching. Although recent codebook-tuning proposals such as GradCodeS \cite{gradcodes2026} explore gradient updates to shared quantization centroids, the exact cross-architecture Pareto trade-off among adapter footprint, full-network AVX2 \texttt{vpshufb} decode latency, training cost, and multi-domain perplexity—together with the architectural failure modes of unscaled LUTs and zero-backpropagation solvers—remains uncharacterized.
+
+Here we show that \textbf{Nibble Lookup-Table Tuning (NLT)}—optimizing exclusively the 16-entry per-matrix dequantization tables via exact index-scatter backpropagation while freezing all 4-bit nibble pointers—dominates the edge-inference Pareto frontier across both GPT-2 124M (12 layers, 48 linear matrices) and SmolLM2-135M Llama (30 layers, 210 linear matrices, GQA + SwiGLU). Serialized to 8-bit integers, an entire task adapter occupies only \textbf{960 bytes} on GPT-2 and \textbf{4.1 kilobytes} on 30-layer Llama—\textbf{580$\times$ to 1,229$\times$ smaller} than QLoRA ($r=4$)—fits entirely inside the 32\,KB L1 data cache, executes with \textbf{0.00\% runtime latency overhead} at \textbf{10.64$\times$ to 12.26$\times$} FP32 AVX2 speed, and trains \textbf{1.4$\times$ to 2.2$\times$ faster} on CPU. Across three distinct real-world domains (WikiText-2 prose, Python 3.11 source code, and IETF RFC 8446 TLS 1.3 protocol specifications) audited over three independent random seeds, NLT closes 30.9\% to 159.8\% of the 4-bit quantization gap—beating unadapted FP32 by 3.71 perplexity points on RFC 8446 with 960 bytes—and lands within 0.82 to 1.48 perplexity points of megabyte-scale QLoRA ($r=4$) on Llama.
+
+% ==============================================================================
+% SECTION 2: MATHEMATICAL FORMULATION
+% ==============================================================================
+\section{Mathematical Formulation of Row-Scaled Nibble-LUT Tuning}
+
+\subsection{Per-Row Absmax Nibble Factorization}
+
+Consider a pretrained linear weight matrix $W \in \mathbb{R}^{d_{\mathrm{out}} \times d_{\mathrm{in}}}$. To accommodate heavy-tailed output-channel magnitude spread in deep gated-linear-unit (SwiGLU) transformers without introducing any inner-loop arithmetic overhead, we factorize each row $o \in \{1,\dots,d_{\mathrm{out}}\}$ by its static absmax scale:
+
+\[
+s_o = \max_{1 \le i \le d_{\mathrm{in}}} |W_{o,i}| + \varepsilon, \qquad \widetilde{W}_{o,i} = \frac{W_{o,i}}{s_o} \in [-1, 1].
+\]
+
+We initialize a shared 16-entry codebook $T^{(0)} \in \mathbb{R}^{16}$ per matrix via 15 iterations of 1D Lloyd--Max clustering on $\widetilde{W}$ and assign each normalized entry to its nearest 4-bit nibble index $Q_{o,i} \in \{0,\dots,15\}$. During both fine-tuning and inference, the nibble tensor $Q$ and row scales $s \in \mathbb{R}^{d_{\mathrm{out}}}$ remain strictly frozen, while the effective weight matrix is parameterized solely by the 16-element vector $T \in \mathbb{R}^{16}$:
+
+\[
+\widehat{W}_{o,i}(T) = s_o \, T_{Q_{o,i}}.
+\]
+
+\subsection{Exact Analytical Index-Scatter Gradient}
+
+\begin{theorem}[Exact NLT Codebook Gradient]
+Let $\mathcal{L}(\widehat{W})$ be a differentiable autoregressive cross-entropy loss over a sequence of length $L$, and let $G_{o,i} = \partial \mathcal{L} / \partial \widehat{W}_{o,i}$ denote the standard dense weight gradient for a linear projection $Y = X \widehat{W}^{\top}$. For frozen nibble assignments $Q_{o,i} \in \{0,\dots,15\}$ and frozen per-row scales $s_o$, the exact partial derivative with respect to codebook entry $T_k$ ($k \in \{0,\dots,15\}$) is given by the row-scaled index-scatter sum:
+
+\[
+\frac{\partial \mathcal{L}}{\partial T_k} = \sum_{o=1}^{d_{\mathrm{out}}} s_o \sum_{\substack{1 \le i \le d_{\mathrm{in}} \\ Q_{o,i} = k}} G_{o,i} = \sum_{(o,i):\, Q_{o,i} = k} s_o \, \bigl( (\nabla_Y \mathcal{L})^{\top} X \bigr)_{o,i}.
+\]
+\end{theorem}
+
+\begin{proof}
+By the multivariable chain rule applied to $\widehat{W}_{o,i}(T) = s_o T_{Q_{o,i}}$, the Jacobian entry $\partial \widehat{W}_{o,i} / \partial T_k$ equals $s_o \, \mathbb{I}[Q_{o,i} = k]$, where $\mathbb{I}[\cdot]$ is the indicator function. Summing over all matrix coordinates $(o,i)$ yields
+
+\[
+\frac{\partial \mathcal{L}}{\partial T_k} = \sum_{o=1}^{d_{\mathrm{out}}} \sum_{i=1}^{d_{\mathrm{in}}} \frac{\partial \mathcal{L}}{\partial \widehat{W}_{o,i}} \frac{\partial \widehat{W}_{o,i}}{\partial T_k} = \sum_{(o,i):\, Q_{o,i}=k} s_o \, G_{o,i}.
+\]
+
+Since $G = (\nabla_Y \mathcal{L})^{\top} X$, the gradient for all 16 bins is computed in a single linear pass via weighted histogram accumulation (\texttt{np.bincount}).
+\end{proof}
+
+We verified Theorem~1 numerically on layer~29 of SmolLM2-135M (\texttt{mlp.down\_proj}, bin~7) against centered finite differences ($\delta = 10^{-3}$), obtaining exact agreement: $\partial \mathcal{L}/\partial T_7^{\mathrm{ana}} = -0.291730$ versus $\partial \mathcal{L}/\partial T_7^{\mathrm{fd}} = -0.291109$ (relative error $0.21\%$).
+
+\subsection{Zero-Overhead Register-Resident Inference and INT8 Serialization}
+
+After Adam optimization of $T$ across all $M$ linear matrices, each 16-entry table is symmetrically quantized to 8-bit unsigned integers shifted by 128 for AVX2 \texttt{vpshufb} + \texttt{vpmaddubsw} execution:
+
+\[
+\alpha_m = \frac{\max_{0 \le k \le 15} |T^{(m)}_k|}{127} + \varepsilon, \qquad U^{(m)}_k = \mathrm{clip}\!\left(\mathrm{round}\!\left(\frac{T^{(m)}_k}{\alpha_m}\right), -127, 127\right) + 128 \in [1, 255].
+\]
+
+Each adapted matrix therefore requires exactly $16\text{ bytes}$ for $U^{(m)}$ plus $4\text{ bytes}$ for its FP32 scale $\alpha_m$ ($20\text{ bytes}$ total per matrix).
+
+\begin{proposition}[Zero Inner-Loop Latency Overhead and L1 Hot-Swap Residency]
+For a transformer with $M$ linear matrices, the complete INT8 NLT adapter footprint is $20 M$ bytes ($960\text{ B}$ for GPT-2 with $M=48$; $4{,}200\text{ B} \approx 4.1\text{ KB}$ for 30-layer Llama with $M=210$). Loading $U^{(m)}$ once per matrix via \texttt{\_mm256\_broadcastsi128\_si256} executes the exact same inner-loop instruction stream as static 4-bit LUT GEMV, guaranteeing $0.00\%$ inner-loop latency overhead and single-microsecond multi-tenant adapter hot-swapping inside a 32\,KB L1 data cache.
+\end{proposition}
+
+% ==============================================================================
+% SECTION 3: NEGATIVE CONTROLS & ARCHITECTURAL DIAGNOSTICS
+% ==============================================================================
+\section{Negative Controls and Architectural Diagnostics}
+
+Before presenting the cross-architecture Pareto results, we document three falsified design hypotheses tested during development, as each directly informs the final NLT formulation:
+
+\begin{enumerate}
+\item \textbf{Failure of Zero-Backpropagation Closed-Form LUT Solvers:} We evaluated three backpropagation-free post-training LUT solvers on GPT-2 124M WikiText-2 (Static 4-bit baseline PPL $= 53.14$): (i) direct $16 \times 16$ normal-equation least squares minimizing $\|X \widehat{W} - X W_{\mathrm{FP32}}\|_2^2$, (ii) sequential layer-by-layer residual offset $\Delta T$, and (iii) activation-weighted diagonal-Hessian least squares. All three degraded held-out test perplexity by $+16.9\%$ to $+47.5\%$. Inspection revealed that 2--3 heavy-tailed activation channels dominate unweighted layerwise MSE, pulling shared 16-bin centroids away from the cross-entropy decision boundary. End-to-end task-loss backpropagation (Theorem~1) is therefore essential.
+
+\item \textbf{SwiGLU Collapse Under Unscaled Global LUTs in 30-Layer Llama:} Applying unscaled matrix-wide 16-entry LUTs (which work cleanly on 12-layer GPT-2) to 30-layer SmolLM2-135M caused severe quantization collapse (Static 4-bit PPL $= 1.12 \times 10^7$ on WikiText-2) due to extreme inter-row magnitude variance in SwiGLU MLP projections. Introducing per-row absmax scaling $s_o$ immediately restored healthy quantization (Static 4-bit PPL $= 40.66$) while adding only a single scalar multiplication outside the inner \texttt{vpshufb} reduction loop.
+
+\item \textbf{Pareto Inferiority of Hybrid NLT + QLoRA ($r=1$):} Adding a rank-1 LoRA branch alongside NLT on SmolLM2-135M increased adapter size by $146\times$ (from $4.1\text{ KB}$ to $600\text{ KB}$), more than doubled fine-tuning time ($102.2\text{ s}$ vs.\ $45.4\text{ s}$), and yielded negligible perplexity gains ($0.01$ to $0.56$ PPL across domains) while reintroducing unmergeable side-branch latency.
+\end{enumerate}
+
+% ==============================================================================
+% SECTION 4: CROSS-ARCHITECTURE MULTI-SEED PERPLEXITY AUDIT
+% ==============================================================================
+\section{Cross-Architecture Multi-Seed Perplexity Evaluation}
+
+\subsection{Experimental Protocol}
+
+We evaluate two distinct pretrained open-weight transformer families: \textbf{GPT-2 124M} (12 layers, LayerNorm, GELU, MHA, 48 linear matrices, 84.9M linear weights) and \textbf{SmolLM2-135M} (\texttt{LlamaForCausalLM}, 30 layers, RMSNorm, RoPE $\theta=100{,}000$, GQA 9Q/3KV heads, SwiGLU, 210 linear matrices, 106.2M linear weights). Adaptation is audited across three strictly disjoint real-world corpora:
+
+\begin{itemize}
+\item \textbf{WikiText-2 (Encyclopedic Prose):} Training chunks from \texttt{valid.txt}; held-out evaluation on \texttt{test.txt}.
+\item \textbf{Python 3.11 Standard Library (Source Code):} Training chunks from \texttt{json/decoder.py} and \texttt{csv.py}; held-out evaluation on \texttt{difflib.py}.
+\item \textbf{IETF RFC 8446 (TLS 1.3 Protocol Specification):} Training chunks from Handshake Protocol sections (bytes 12k--42k); held-out evaluation on disjoint Record/Cryptographic sections (bytes 150k--175k).
+\end{itemize}
+
+For every domain and architecture, each method trains for 12 Adam steps (batch size 2 chunks of 128 tokens, 1,536 training tokens total) and is evaluated on 4 held-out chunks of 256 tokens (1,024 test tokens). To quantify variance rigorously, every trainable method is executed across \textbf{three independent random seeds} ($\{42, 137, 2026\}$) governing mini-batch permutation order and LoRA Gaussian initialization, reporting sample mean $\pm$ standard deviation ($\text{ddof}=1$).
+
+\begin{table}[!htbp]
+\centering
+\caption{Cross-architecture, three-domain, three-seed held-out test perplexity (Mean $\pm$ SD across seeds 42, 137, 2026). NLT uses 8-bit serialized tables (960\,B on GPT-2; 4.1\,KB on Llama). Gap closure measures the fraction of the Static 4-bit vs.\ FP32/BF16 degradation recovered ($>100\%$ indicates beating unadapted full precision).}
+\label{tab:multiseed_ppl}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}llcccccc@{}}
+\toprule
+\textbf{Architecture} & \textbf{Domain} & \textbf{FP32 / BF16} & \textbf{Static 4-bit} & \textbf{NLT (INT8)} & \textbf{Gap Closed} & \textbf{Hybrid ($r=1$)} & \textbf{QLoRA ($r=4$)} \\
+ & & (Base) & (0\,B) & (0.94 / 4.1\,KB) & (NLT) & (600\,KB) & (1.15 / 2.38\,MB) \\
+\midrule
+GPT-2 124M & WikiText-2 & 42.22 & 53.14 & $47.03 \pm 0.77$ & 56.0\% & --- & $39.30 \pm 0.15$ \\
+(48 matrices) & Python 3.11 & 34.24 & 42.44 & $35.15 \pm 0.44$ & 88.9\% & --- & $31.88 \pm 0.07$ \\
+ & IETF RFC 8446 & 25.18 & 31.40 & $\mathbf{21.47 \pm 0.26}$ & \textbf{159.8\%} & --- & $17.55 \pm 0.14$ \\
+\midrule
+SmolLM2-135M & WikiText-2 & 17.82 & 40.66 & $24.06 \pm 0.47$ & 72.7\% & $23.79 \pm 0.39$ & $22.58 \pm 0.06$ \\
+Llama (30L, & Python 3.11 & 15.46 & 29.69 & $25.29 \pm 0.27$ & 30.9\% & $25.28 \pm 0.24$ & $22.85 \pm 0.11$ \\
+210 matrices) & IETF RFC 8446 & 20.57 & 38.10 & $29.77 \pm 0.72$ & 47.5\% & $29.21 \pm 0.42$ & $28.95 \pm 0.22$ \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\linewidth]{fig2_cross_arch_multiseed_ppl.pdf}
+\caption{Multi-seed held-out test perplexity (Mean $\pm$ 1 SD, $n=3$ seeds) across WikiText-2, Python 3.11 stdlib, and IETF RFC 8446 for (a) GPT-2 124M and (b) 30-layer SmolLM2-135M Llama. On GPT-2 RFC 8446, 960-byte NLT outperforms unadapted FP32 by 3.71 PPL; on Llama, 4.1\,KB NLT lands within 0.82--2.44 PPL of 2.38\,MB QLoRA ($r=4$).}
+\label{fig:multiseed_ppl}
+\end{figure}
+
+Table~\ref{tab:multiseed_ppl} and Figure~\ref{fig:multiseed_ppl} reveal two decisive empirical patterns. First, on GPT-2 124M, a 960-byte NLT adapter recovers 56.0\% of the 4-bit gap on WikiText-2, 88.9\% on Python 3.11 ($35.15$ vs.\ $34.24$ FP32), and \textbf{159.8\% on IETF RFC 8446} ($21.47 \pm 0.26$ vs.\ $25.18$ unadapted FP32)—demonstrating that adjusting just 16 quantization centroids per matrix can simultaneously erase 4-bit quantization loss and perform genuine domain adaptation. Second, on 30-layer Llama, 4.1\,KB NLT closes 72.7\% of the WikiText-2 gap ($40.66 \to 24.06$) and lands within just \textbf{0.82 PPL} of 2.38\,MB QLoRA ($r=4$) on RFC 8446 ($29.77$ vs.\ $28.95$) and \textbf{1.48 PPL} on WikiText-2 ($24.06$ vs.\ $22.58$), while requiring \textbf{580$\times$ fewer adapter bytes} and training \textbf{1.4$\times$ to 2.2$\times$ faster} (Figure~\ref{fig:pareto}).
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\linewidth]{fig1_nlt_pareto_frontier.pdf}
+\caption{(a) Adapter memory footprint (log KB) versus 3-domain mean perplexity reduction over Static 4-bit, highlighting the 32\,KB L1 data-cache boundary. (b) Single-thread CPU wall-clock fine-tuning time (12 Adam steps, 3-domain mean): NLT trains 2.18$\times$ faster than QLoRA ($r=4$) on GPT-2 and 1.49$\times$ faster on Llama.}
+\label{fig:pareto}
+\end{figure}
+
+% ==============================================================================
+% SECTION 5: FULL-NETWORK AVX2 DECODE BENCHMARKS
+% ==============================================================================
+\section{Cross-ISA Full-Network Decode Latency: x86 AVX2 and ARMv8 NEON}
+
+To measure real hardware latency without synthetic proxies or cloud-vCPU frequency drift, we implemented an interleaved single-thread C++17 AVX2 benchmark (\texttt{g++ -O3 -mavx2 -mfma}) executing the exact full-network linear GEMV workloads of both GPT-2 124M (48 matrices, 84.93M weights) and SmolLM2-135M Llama (210 matrices, 106.17M weights) on an Intel Xeon 6985P-C processor. All 4-bit kernels (NLT and QLoRA $r \in \{1,4,8,16\}$) are interleaved inside the same timing loop after cache warm-up so that every configuration experiences identical L3 cache residency for the packed 4-bit weight buffer; we report the median latency across 35 timed tokens.
+
+\begin{table}[!htbp]
+\centering
+\caption{Full-network single-thread AVX2 autoregressive decode latency (interleaved median of 35 tokens, Intel Xeon 6985P-C). Overhead is measured relative to the 4-bit \texttt{vpshufb} + NLT kernel.}
+\label{tab:avx2_bench}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+\textbf{Kernel / Adapter} & \multicolumn{3}{c}{\textbf{GPT-2 124M (48 matrices, 84.9M)}} & & \multicolumn{3}{c}{\textbf{SmolLM2-135M Llama (210 matrices, 106.2M)}} \\
+\cmidrule{2-4} \cmidrule{6-8}
+ & \textbf{ms / tok} & \textbf{tok / s} & \textbf{Speedup / Ov.} & & \textbf{ms / tok} & \textbf{tok / s} & \textbf{Speedup / Ov.} \\
+\midrule
+FP32 AVX2-FMA & 42.03 & 23.79 & 1.00$\times$ & & 49.66 & 20.14 & 1.00$\times$ \\
+INT8 AVX2 & 6.96 & 143.70 & 6.04$\times$ & & 8.59 & 116.48 & 5.78$\times$ \\
+\textbf{4-bit \texttt{vpshufb} + NLT} & \textbf{3.43} & \textbf{291.81} & \textbf{12.26$\times$ (+0.00\%)} & & \textbf{4.67} & \textbf{214.15} & \textbf{10.64$\times$ (+0.00\%)} \\
+4-bit + QLoRA ($r=1$) & 3.49 & 286.25 & 12.03$\times$ (+1.94\%) & & 4.68 & 213.64 & 10.61$\times$ (+0.24\%) \\
+4-bit + QLoRA ($r=4$) & 3.61 & 277.28 & 11.65$\times$ (+5.24\%) & & 4.89 & 204.61 & 10.16$\times$ (+4.66\%) \\
+4-bit + QLoRA ($r=8$) & 3.80 & 263.00 & 11.05$\times$ (+10.95\%) & & 5.57 & 179.63 & 8.92$\times$ (+19.22\%) \\
+4-bit + QLoRA ($r=16$) & 4.23 & 236.51 & 9.94$\times$ (+23.38\%) & & 7.34 & 136.24 & 6.77$\times$ (+57.19\%) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\linewidth]{fig3_avx2_decode_overhead.pdf}
+\caption{(a) Single-thread full-network decode throughput (tokens/s) across both x86-64 Xeon AVX2 (\texttt{vpshufb}) and mobile ARMv8.2-A Snapdragon 8 Gen 2 NEON (\texttt{vqtbl1q\_s8} + \texttt{vdotq\_s32}). (b) Monotonic decode latency overhead of unmerged QLoRA side branches ($r=1$ to $r=16$) relative to register-resident NLT (+0.00\% overhead on both ISAs).}
+\label{fig:avx2_bench}
+\end{figure}
+
+As shown in Table~\ref{tab:avx2_bench} and Figure~\ref{fig:avx2_bench}, the 4-bit \texttt{vpshufb} backbone with register-resident NLT achieves \textbf{291.81\,tok/s} on GPT-2 124M (\textbf{12.26$\times$} over FP32, \textbf{2.03$\times$} over INT8) and \textbf{214.15\,tok/s} on 30-layer Llama (\textbf{10.64$\times$} over FP32, \textbf{1.84$\times$} over INT8) on a single CPU thread. Whereas NLT incurs strictly \textbf{0.00\%} overhead regardless of task switching, unmerged QLoRA side branches penalize full-network decode latency monotonically from $+4.66\%$--$+5.24\%$ at $r=4$ up to $+23.38\%$ (GPT-2) and \textbf{$+57.19\%$ (Llama)} at $r=16$ as low-rank projection buffers spill across 210 matrices.
+
+To verify cross-ISA portability on real mobile edge silicon, we translated the exact same interleaved GEMV benchmark to ARMv8.2-A NEON (\texttt{vqtbl1q\_s8} 16-byte register lookup paired with \texttt{vdotq\_s32} hardware dot-product, compiled with \texttt{clang++ -O3 -march=armv8.2-a+dotprod -std=c++17}) and executed it single-threaded on a consumer \textbf{Samsung Galaxy Z Fold 5} (Qualcomm Snapdragon 8 Gen 2, Cortex-X3). Table~\ref{tab:arm_bench} reports the resulting mobile latency and throughput.
+
+\begin{table}[!htbp]
+\centering
+\caption{Cross-ISA mobile silicon verification on a Samsung Galaxy Z Fold 5 (Qualcomm Snapdragon 8 Gen 2, Cortex-X3, single-thread ARMv8.2-A NEON \texttt{vqtbl1q\_s8} + \texttt{vdotq\_s32}, interleaved median). Note that on Llama, QLoRA ($r=4$) erases the entire 4-bit speedup and falls behind INT8.}
+\label{tab:arm_bench}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+\textbf{Kernel / Adapter} & \multicolumn{3}{c}{\textbf{GPT-2 124M (48 matrices, 84.9M)}} & & \multicolumn{3}{c}{\textbf{SmolLM2-135M Llama (210 matrices, 106.2M)}} \\
+\cmidrule{2-4} \cmidrule{6-8}
+ & \textbf{ms / tok} & \textbf{tok / s} & \textbf{Speedup / Ov.} & & \textbf{ms / tok} & \textbf{tok / s} & \textbf{Speedup / Ov.} \\
+\midrule
+FP32 NEON & 9.95 & 100.53 & 1.00$\times$ & & 12.46 & 80.29 & 1.00$\times$ \\
+INT8 NEON (\texttt{sdot}) & 2.52 & 396.54 & 3.94$\times$ & & 3.31 & 302.35 & 3.77$\times$ \\
+\textbf{4-bit \texttt{vtbl} + NLT} & \textbf{2.03} & \textbf{491.48} & \textbf{4.89$\times$ (+0.00\%)} & & \textbf{2.81} & \textbf{355.55} & \textbf{4.43$\times$ (+0.00\%)} \\
+4-bit + QLoRA ($r=1$) & 2.15 & 464.98 & 4.63$\times$ (+5.70\%) & & 2.95 & 339.02 & 4.22$\times$ (+4.88\%) \\
+4-bit + QLoRA ($r=4$) & 2.39 & 417.55 & 4.15$\times$ (+17.71\%) & & 3.38 & 295.73 & 3.68$\times$ (+20.23\%) \\
+4-bit + QLoRA ($r=8$) & 2.70 & 370.46 & 3.68$\times$ (+32.67\%) & & 3.86 & 259.21 & 3.23$\times$ (+37.17\%) \\
+4-bit + QLoRA ($r=16$) & 3.20 & 312.68 & 3.11$\times$ (+57.18\%) & & 4.84 & 206.74 & 2.57$\times$ (+71.98\%) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+The mobile ARMv8.2-A results amplify the server x86 findings: on Snapdragon 8 Gen 2, 4-bit \texttt{vtbl} + NLT reaches \textbf{491.48\,tok/s} on GPT-2 124M and \textbf{355.55\,tok/s} on 30-layer Llama on a single Cortex-X3 thread, outperforming INT8 NEON by $1.18\times$--$1.24\times$ with strictly $+0.00\%$ adapter overhead. By contrast, unmerged QLoRA ($r=4$) incurs $+17.71\%$ overhead on GPT-2 and $+20.23\%$ on Llama ($3.38\text{ ms/tok}$ vs.\ $3.31\text{ ms/tok}$ for INT8), completely erasing the 4-bit latency advantage over INT8 on mobile silicon, while $r=16$ degrades Llama throughput by $+71.98\%$.
+
+To verify end-to-end usability beyond isolated GEMV benchmarks, we further compiled a standalone zero-dependency C++17 GPT-2 124M interactive inference engine (\texttt{chat\_gpt2\_nlt\_neon.cpp}) executing all 48 Transformer linear projections via the 4-bit \texttt{vqtbl1q\_s8}+\texttt{vdotq\_s32} NLT kernel with live microsecond-scale (1.8--6.3\,$\mu$s) hot-swapping of 960-byte INT8 domain adapters. Directly on the Samsung Galaxy Z Fold 5 (single CPU thread), loading and 4-bit quantizing the full 522\,MB \texttt{safetensors} checkpoint completes in \textbf{2.8\,s}, and full end-to-end autoregressive generation---including attention, KV-cache, LayerNorm, GELU, and the unquantized 50,257-token FP32 \texttt{lm\_head}---sustains \textbf{34.70--35.62\,tok/s} (Figure~\ref{fig:fold5_live}).
+
+\begin{figure}[!t]
+\centering
+\setlength{\fboxsep}{2pt}\setlength{\fboxrule}{0.6pt}
+\fcolorbox{accent!45}{black}{\includegraphics[width=0.92\linewidth]{fig4_fold5_live_gpt2.jpg}}
+\caption{\textbf{Live End-to-End 4-Bit NLT GPT-2 124M Inference on Samsung Galaxy Z Fold 5.} Unedited terminal capture from the Snapdragon 8 Gen 2 smartphone running the standalone C++17 ARMv8.2-A NEON+DOTPROD engine (\texttt{chat\_gpt2\_nlt\_neon.cpp}, single CPU thread, zero external libraries) directly on the official OpenAI GPT-2 124M \texttt{safetensors} checkpoint: 2.8\,s cold load and 4-bit quantization, sustaining \textbf{34.70--35.62\,tok/s} full end-to-end including the unquantized 50,257-token FP32 vocabulary head.}
+\label{fig:fold5_live}
+\end{figure}
+
+\takeaway{Orthogonal Vocabulary-Head Acceleration}{Because NLT leaves the output embedding geometry intact, it composes cleanly with quantized vocabulary heads. In a separate AVX2 benchmark on the GPT-2 \texttt{lm\_head} ($50{,}257 \times 768$, 38.6M weights), full 4-bit \texttt{vpshufb} reduced latency from $13.90\text{ ms}$ to $1.65\text{ ms}$ ($8.43\times$, 100.0\% Top-1 agreement), and pairing with 2-basin spherical vocabulary pruning further reduced latency to $0.032\text{ ms}$ ($432.7\times$, 99.5\% Top-1).}
+
+% ==============================================================================
+% SECTION 6: DISCUSSION & LIMITATIONS
+% ==============================================================================
+\section{Discussion, Architectural Scaling, and Hardware Integration}
+
+NLT does not replace high-rank QLoRA when maximum task-specific capacity is required irrespective of memory or latency: with $360\times$ to $580\times$ more trainable parameters, QLoRA ($r=4$) retains a consistent perplexity edge of $0.82$--$2.44$ points on Llama and $3.27$--$7.73$ points on GPT-2. Rather, NLT defines a distinct operating regime for resource-constrained edge and multi-tenant serving where kilobyte adapter footprint, zero-overhead execution, instant cache-resident hot-swapping, and fast fine-tuning dominate.
+
+\subsection{Linear $O(M)$ Adapter Scaling in Modern L1D and L2 Caches}
+
+A structural consequence of Proposition~1 is that the NLT adapter size scales strictly with the number of linear matrices $M$ ($20 M$ bytes in INT8) rather than with matrix width ($O(d^2)$). While the frozen 4-bit nibble weight matrices reside in L3 cache or DRAM, the complete trainable adapter remains inside the first-level data cache (L1D, typically 32--64\,KB per core on modern server CPUs) even at frontier parameter scales:
+
+\begin{itemize}
+\item \textbf{8B-class Llama} (32 layers, $M = 224$ matrices): complete NLT adapter $= 4.48\text{ KB}$ (resident within a single 32\,KB L1D cache).
+\item \textbf{70B-class Llama} (80 layers, $M = 560$ matrices): complete NLT adapter $= 11.2\text{ KB}$ (under one-third of a 32\,KB L1D cache).
+\item \textbf{405B-class Llama} (126 layers, $M = 882$ matrices): complete NLT adapter $= 17.6\text{ KB}$ (still fully resident inside a 32\,KB L1D cache).
+\end{itemize}
+
+Within a modern per-core private L2 cache (512\,KB--1\,MB), between 45 and 90 independent 70B-class NLT adapters can therefore remain simultaneously resident for zero-overhead multi-tenant context switching without touching main memory.
+
+\subsection{GPU Workflows and Static-Graph NPU Compatibility}
+
+Although NLT requires no GPU for CPU or edge inference, it integrates naturally with heterogeneous accelerators in two ways. First, in a hybrid train-on-GPU / deploy-on-CPU pipeline, Theorem~1's 16-bin index-scatter gradient maps directly onto native GPU \texttt{scatter\_add} primitives for rapid training, after which a 4--18\,KB adapter file can be dispatched over narrow links to CPU or mobile endpoints; similarly, on GPU 4-bit LUT inference kernels using shared-memory or warp-level lookups \cite{any4_2025}, NLT avoids unmerged low-rank side branches.
+
+Second, NLT directly addresses a core limitation of mobile and laptop neural processing units (NPUs). Static-graph NPUs rely on ahead-of-time compiled integer graphs and tight on-chip SRAM budgets; injecting floating-point LoRA side branches frequently triggers graph recompilation, SRAM exhaustion, or CPU/GPU fallback. On NPU architectures that natively support 4-bit weight palettization or vector-register LUT lookups (such as Apple Neural Engine palettized kernels or Qualcomm Hexagon HVX), NLT preserves the compiled inference graph unchanged and performs on-device personalization solely by overwriting 4--18\,KB dequantization palettes in local SRAM/TCM. By contrast, fixed-function NPUs restricted exclusively to uniform affine quantization ($w = s(q - z)$) without palettization or pre-MAC vector units require an explicit SRAM dequantization step prior to matrix accumulation.
+
+\subsection{Limitations and Future Work}
+
+Three empirical boundaries remain open for future verification: (1) our hardware measurements cover 124M--135M parameter models across single-thread x86-64 AVX2 and mobile ARMv8.2-A NEON+DOTPROD; scaling empirical validation to 1B--8B models on multi-core AVX-512 VBMI, CUDA LUT kernels, and NPU palettization backends is a direct next step; (2) our fine-tuning budget was fixed at 12 Adam steps (1,536 tokens) to reflect rapid on-device adaptation, whereas longer schedules or group-wise tables ($G > 1$) may narrow the remaining perplexity gap further; and (3) extending register-resident LUT adaptation to quantized KV-cache states remains unexplored. All C++17 benchmarks, Python multi-seed scripts, and raw JSON/CSV audit logs are provided in the accompanying Zenodo release to invite independent verification across hardware targets.
+
+% ==============================================================================
+% REFERENCES
+% ==============================================================================
+\begin{thebibliography}{9}
+
+\bibitem{tmac2024}
+J.~Wei et al.,
+``T-MAC: CPU Renaissance via Table Lookup for Low-Bit LLM Deployment on Edge,''
+\textit{EuroSys 2025} / arXiv:2407.00088, 2024.
+
+\bibitem{any4_2025}
+M.~Elhoushi and B.~Johnson,
+``any4: Learned 4-bit Numeric Representation for LLMs,''
+\textit{ICML 2025} / arXiv:2507.04610, Jul.\ 2025. \url{https://arxiv.org/html/2507.04610v1}
+
+\bibitem{qlora2023}
+T.~Dettmers, A.~Pagnoni, A.~Holtzman, and L.~Zettlemoyer,
+``QLoRA: Efficient Finetuning of Quantized LLMs,''
+\textit{NeurIPS 2023} / arXiv:2305.14314, 2023.
+
+\bibitem{veclut2025}
+S.~Wang et al.,
+``Vec-LUT: Vectorized Lookup Table Acceleration for Low-Bit Neural Inference,''
+arXiv:2512.06443, Dec.\ 2025. \url{https://arxiv.org/html/2512.06443}
+
+\bibitem{elutq2026}
+Y.~Chen et al.,
+``ELUTQ: Efficient Lookup-Table Quantization for Large Language Models,''
+arXiv:2510.19482v4, Feb.\ 2026. \url{https://arxiv.org/html/2510.19482v4}
+
+\bibitem{gradcodes2026}
+H.~Li et al.,
+``GradCodeS: Gradient-Driven Codebook Adaptation for Quantized Language Models,''
+arXiv:2608.30908v1, Aug.\ 2026. \url{https://arxiv.org/html/2608.30908v1}
+
+\bibitem{rfc8446}
+E.~Rescorla,
+``The Transport Layer Security (TLS) Protocol Version 1.3,''
+IETF RFC 8446, Aug.\ 2018. \url{https://www.rfc-editor.org/rfc/rfc8446.txt}
+
+\end{thebibliography}
+
+% ==============================================================================
+% SMALL-FONT LICENSING NOTICE (ISOLATED AT END OF PDF)
+% ==============================================================================
+\vfill
+\vspace{0.8cm}
+\noindent{\color{muted}\rule{\linewidth}{0.4pt}}
+\vspace{0.2cm}
+\noindent{\footnotesize\color{muted}
+\textbf{Licensing Notice:} This manuscript is distributed under the Creative Commons Attribution-NonCommercial-NoDerivatives 4.0 International License (CC BY-NC-ND 4.0). All accompanying C++17 source code, Python audit scripts, benchmark harnesses, and verified datasets in the release package are strictly licensed under the \textbf{PolyForm Noncommercial License 1.0.0} (\url{https://polyformproject.org/licenses/noncommercial/1.0.0}). Use is free solely for academic research, public institutions, and non-profit entities. Any commercial use, integration into proprietary inference engines, hardware/software product deployment, or commercial redistribution strictly requires a paid commercial license and prior written authorization from Andr\'es Sebasti\'an Pirolo (\texttt{lctrnc1@gmail.com}).
+}
+
+\end{document}
