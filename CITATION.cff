@@ -1,17 +1,13 @@
 cff-version: 1.2.0
-message: "If you use this manuscript, code, or benchmark data, please cite it as below."
+message: "If you use this manuscript, code, or data, please cite it using the metadata below."
 title: "Register-Resident Nibble Lookup-Table Tuning: Zero-Overhead Kilobyte Adaptation for 4-Bit SIMD Large Language Model Inference"
-version: "1.0.0"
+version: "2.0"
 date-released: "2026-12-12"
 doi: "10.5281/zenodo.25123171"
+url: "https://doi.org/10.5281/zenodo.25123171"
+license: "PolyForm-Noncommercial-1.0.0"
 authors:
   - family-names: "Pirolo"
     given-names: "Andrés Sebastián"
     orcid: "https://orcid.org/0009-0004-3899-1222"
-license: "PolyForm-Noncommercial-1.0.0"
-keywords:
-  - "4-bit quantization"
-  - "lookup-table GEMV"
-  - "AVX2 vpshufb"
-  - "parameter-efficient fine-tuning"
-  - "CPU inference"
+    email: "lctrnc1@gmail.com"
