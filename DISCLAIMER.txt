@@ -1,0 +1,16 @@
+DISCLAIMER AND COMMERCIAL LICENSING NOTICE
+
+1. Research Status: This software, benchmark suite, and manuscript are provided for
+   academic research, independent scientific verification, and educational evaluation.
+   All performance and perplexity metrics reflect the specific hardware (Intel Xeon
+   6985P-C, single-thread AVX2), models (GPT-2 124M, SmolLM2-135M), and corpora
+   (WikiText-2, Python 3.11 stdlib, IETF RFC 8446) documented in the release.
+
+2. No Warranty: The software and data are provided "as is", without warranty of any
+   kind, express or implied.
+
+3. Commercial Restrictions: Code and data are strictly governed by the PolyForm
+   Noncommercial License 1.0.0. Any commercial use, integration into proprietary
+   inference engines or hardware/software products, or commercial redistribution
+   strictly requires a paid commercial license and prior written authorization from
+   Andrés Sebastián Pirolo (lctrnc1@gmail.com).
